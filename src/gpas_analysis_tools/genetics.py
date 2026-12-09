@@ -93,13 +93,8 @@ def parse_mutations(row):
     elif mutation[-1] in ["X", "x"]:
         is_null = True
 
-    if "." in row.uniqueid:
-        uid = row.uniqueid.split(".")[0]
-    else:
-        uid = row.uniqueid
-
     return pandas.Series(
-        [uid, mutation, is_null, is_minor, minor_mutation, minor_reads]
+        [mutation, is_null, is_minor, minor_mutation, minor_reads]
     )
 
 
@@ -108,6 +103,7 @@ def build_genetics_table(
     data_path,
     tables_path,
     master_table,
+    species_table,
     max_samples,
     chunks,
     nprocs,
@@ -116,11 +112,11 @@ def build_genetics_table(
     tables = []
     n_samples = 0
 
-    species_table = pandas.read_parquet(tables_path / "SPECIES.parquet")
+    
 
-    n_files = sum(1 for i in (data_path).rglob("*" + filename + "*.csv"))
+    n_files = sum(1 for i in (data_path).rglob("*" + filename + "*.parquet"))
 
-    for filepath in tqdm((data_path).rglob("*" + filename + "*.csv"), total=n_files):
+    for filepath in tqdm((data_path).rglob("*" + filename + "*.parquet"), total=n_files):
         n_samples += 1
         if max_samples is not None and n_samples > max_samples:
             break
@@ -134,52 +130,14 @@ def build_genetics_table(
         # let's check the uid is at least in the master_table!
         assert uid in master_table.index, f"UID {uid} not found in master table"
 
-        if not master_table.at[uid, "has_main_report"]:
-            print(f"UID {uid} does not have main report, skipping")
-            continue
-
-        filepath_df = pandas.read_csv(filepath)
-
-        # check to see if the same has the 'Assembled NTM Results' block in the main report
-        species_name = None
-
-        rows = species_table.loc[uid]
-
-        if isinstance(rows, pandas.Series):
-            species_name = rows["SPECIES_NAME"]
-        else:
-            if master_table.at[uid, "has_new_block_in_main_report"]:
-                matches = rows[
-                    rows["SPECIES_NAME"]
-                    .astype("string")
-                    .fillna("")
-                    .str.replace(" ", "_")
-                    .apply(lambda s: s in filepath.stem)
-                ]
-
-                if len(matches) == 1:
-                    species_name = matches.iloc[0]["SPECIES_NAME"]
-                elif len(matches) == 0:
-                    raise ValueError(f"UID {uid}: no species row matches {filepath.name}")
-                else:
-                    raise ValueError(
-                        f"UID {uid}: multiple species rows match {filepath.name}"
-                    )
-            else:
-                unique_species = rows["SPECIES_NAME"].dropna().astype("string").unique()
-                if len(unique_species) == 1:
-                    species_name = unique_species[0]
-                else:
-                    raise ValueError(
-                        f"UID {uid}: conflicting species rows without mixed-infection flag"
-                    )
+        reference_species = filepath.stem.split(".")[1].split("_"+filename)[0]
         
-        if species_name is None:
-            raise ValueError(f"UID {uid} does not have species name in species table")
-        else:
-            filepath_df.insert(1, "species_name", species_name)
-        
-        species_table.at[uid, "has_" + filename] = True
+        filepath_df = pandas.read_parquet(filepath)
+        filepath_df['reference_species'] = reference_species
+        # filepath_df.set_index(['uniqueid', 'reference_species'], inplace=True)
+
+        species_table.at[(uid, reference_species), "has_" + filename] = True
+
         tables.append(filepath_df)
 
     tables_df = pandas.concat(tables)
@@ -286,7 +244,6 @@ def build_genetics_table(
         for df_i in tqdm(numpy.array_split(tables_df, chunks)):
             df_i[
                 [
-                    "run_accession",
                     "mut",
                     "is_null",
                     "is_minor",
@@ -294,29 +251,27 @@ def build_genetics_table(
                     "minor_reads",
                 ]
             ] = df_i.parallel_apply(parse_mutations, axis=1)
-            df_i.drop(columns=["mutation", "uniqueid"], inplace=True)
+            df_i.drop(columns=["mutation"], inplace=True)
             df_i.rename(columns={"mut": "mutation"}, inplace=True)
             for col in [
-                "species_name",
+                "reference_species",
                 "gene",
                 "ref",
                 "alt",
+                "indel_nucleotides",
                 "amino_acid_sequence",
                 "minor_mutation",
             ]:
                 df_i[col] = df_i[col].astype("category")
 
-            df_i.columns = df_i.columns.str.upper()
             df_i.set_index(
-                ["RUN_ACCESSION", "SPECIES_NAME", "GENE", "MUTATION"], inplace=True
+                ["uniqueid", "reference_species", "gene", "mutation"], inplace=True
             )
-
             tables.append(df_i)
 
         tables_df = pandas.concat(tables)
 
     if filename != "variants":
-        tables_df.to_csv(str(tables_path / filename.upper()) + ".csv", index=True)
         tables_df.to_parquet(str(tables_path / filename.upper()) + ".parquet")
 
     with pandas.option_context("future.no_silent_downcasting", True):
