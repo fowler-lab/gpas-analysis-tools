@@ -114,7 +114,7 @@ def build_species_table(
 
     SPECIES = pandas.DataFrame(
         species_rows, 
-        columns=[ "sample_name",
+        columns=[ "run_accession",
                     "species_name",
                     "reference_species",
                     "reference_genome",
@@ -142,7 +142,7 @@ def build_species_table(
     for col in ["coverage", "mean_depth"]:
         SPECIES[col] = SPECIES[col].astype("float64")
 
-    SPECIES.set_index(["sample_name", "reference_species"], inplace=True)
+    SPECIES.set_index(["run_accession", "reference_species"], inplace=True)
     SPECIES.to_csv(tables_path / "SPECIES.csv")
     SPECIES.to_parquet(tables_path / "SPECIES.parquet")
 

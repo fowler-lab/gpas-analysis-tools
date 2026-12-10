@@ -61,13 +61,13 @@ def parse_variants(row):
         else:
             variant = minor_variant[:-1] + "z"
 
-    if "." in row.uniqueid:
-        uid = row.uniqueid.split(".")[0]
-    else:
-        uid = row.uniqueid
+    # if "." in row.uniqueid:
+    #     uid = row.uniqueid.split(".")[0]
+    # else:
+    #     uid = row.uniqueid
 
     return pandas.Series(
-        [uid, variant, is_null, is_minor, minor_variant, minor_reads, coverage]
+        [variant, is_null, is_minor, minor_variant, minor_reads, coverage]
     )
 
 
@@ -134,7 +134,6 @@ def build_genetics_table(
         
         filepath_df = pandas.read_parquet(filepath)
         filepath_df['reference_species'] = reference_species
-        # filepath_df.set_index(['uniqueid', 'reference_species'], inplace=True)
 
         species_table.at[(uid, reference_species), "has_" + filename] = True
 
@@ -144,7 +143,7 @@ def build_genetics_table(
 
     if filename == "effects":
         for col in [
-            "species_name",
+            "reference_species",
             "gene",
             "drug",
             "prediction",
@@ -153,24 +152,22 @@ def build_genetics_table(
         ]:
             tables_df[col] = tables_df[col].astype("category")
         tables_df = tables_df.rename(columns={'uniqueid': 'run_accession'})
-        tables_df = tables_df.rename(columns=str.upper)
         tables_df.set_index(
-            [
-                "RUN_ACCESSION",
-                "SPECIES_NAME",
-                "CATALOGUE_NAME",
-                "CATALOGUE_VERSION",
-                "PREDICTION_VALUES",
-                "DRUG",
-                "GENE",
-                "MUTATION",
+            [   "run_accession",
+                "reference_species",
+                "catalogue_name",
+                "catalogue_version",
+                "prediction_values",
+                "drug",
+                "gene",
+                "mutation",
             ],
             inplace=True,
         )
 
     elif filename == "predictions":
         for col in [
-            "species_name",
+            "reference_species",
             "drug",
             "prediction",
             "catalogue_name",
@@ -178,15 +175,15 @@ def build_genetics_table(
         ]:
             tables_df[col] = tables_df[col].astype("category")
         tables_df = tables_df.rename(columns={'uniqueid': 'run_accession'})
-        tables_df = tables_df.rename(columns=str.upper)
+        # tables_df = tables_df.rename(columns=str.upper)
         tables_df.set_index(
             [
-                "RUN_ACCESSION",
-                "SPECIES_NAME",
-                "CATALOGUE_NAME",
-                "CATALOGUE_VERSION",
-                "CATALOGUE_VALUES",
-                "DRUG",
+                "run_accession",
+                "reference_species",
+                "catalogue_name",
+                "catalogue_version",
+                "catalogue_values",
+                "drug",
             ],
             inplace=True,
         )
@@ -197,7 +194,6 @@ def build_genetics_table(
         for df_i in tqdm(numpy.array_split(tables_df, chunks)):
             df_i[
                 [
-                    "run_accession",
                     "var",
                     "is_null",
                     "is_minor",
@@ -206,23 +202,23 @@ def build_genetics_table(
                     "coverage",
                 ]
             ] = df_i.parallel_apply(parse_variants, axis=1)
-            df_i.drop(columns=["variant", "uniqueid"], inplace=True)
-            df_i.rename(columns={"var": "variant"}, inplace=True)
+            df_i.drop(columns=["variant"], inplace=True)
+            df_i.rename(columns={"uniqueid": "run_accession", "var": "variant"}, inplace=True)
             for col in [
                 "gene",
-                "species_name",
+                "reference_species",
             ]:
                 df_i[col] = df_i[col].astype("category")
 
-            df_i.columns = df_i.columns.str.upper()
+            # df_i.columns = df_i.columns.str.upper()
 
             df_i.set_index(
-                ["RUN_ACCESSION", "SPECIES_NAME", "GENE", "VARIANT"], inplace=True
+                ["run_accession", "reference_species", "gene", "variant"], inplace=True
             )
             df_i.to_csv(
                 str(tables_path / (filename.upper() + "_" + str(counter))) + ".csv"
             )
-            df_i.drop(columns=["VCF_EVIDENCE"], inplace=True)
+            # df_i.drop(columns=["vcf_evidence"], inplace=True)
             df_i.to_parquet(
                 str(tables_path / (filename.upper() + "_" + str(counter))) + ".parquet"
             )
