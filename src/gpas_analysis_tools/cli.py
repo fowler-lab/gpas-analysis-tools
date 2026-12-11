@@ -27,37 +27,37 @@ def correct_tables(
 
     print("aggregating..")
     df = (
-        variants[["RUN_ACCESSION", "GENE", "GENE_POSITION", "COVERAGE"]]
-        .groupby(["RUN_ACCESSION", "GENE", "GENE_POSITION"], observed=True)
+        variants[["run_accession", "gene", "gene_position", "coverage"]]
+        .groupby(["run_accession", "gene", "gene_position"], observed=True)
         .max()
     )
 
     print("reading the MUTATIONS dataframe")
     mutations = pandas.read_parquet(input / "MUTATIONS.parquet")
     mutations.reset_index(inplace=True)
-    mutations.set_index(["RUN_ACCESSION", "GENE", "GENE_POSITION"], inplace=True)
+    mutations.set_index(["run_accession", "gene", "gene_position"], inplace=True)
 
     print("joining..")
     mutations = mutations.join(df, how="left")
 
-    mutations["FRS"] = mutations["MINOR_READS"] / mutations["COVERAGE"]
+    mutations["frs"] = mutations["minor_reads"] / mutations["coverage"]
 
     print("correcting..")
-    mask = (mutations.IS_MINOR) & (mutations.FRS >= 0.9)
-    mutations.loc[mask, "MUTATION"] = mutations[mask]["MINOR_MUTATION"]
-    mutations.loc[mask, "MINOR_MUTATION"] = None
-    mutations.loc[mask, "MINOR_READS"] = numpy.nan
-    mutations.loc[mask, "FRS"] = numpy.nan
-    mutations.loc[mask, "IS_MINOR"] = False
+    mask = (mutations.is_minor) & (mutations.frs >= 0.9)
+    mutations.loc[mask, "mutation"] = mutations[mask]["minor_mutation"]
+    mutations.loc[mask, "minor_mutation"] = None
+    mutations.loc[mask, "minor_reads"] = numpy.nan
+    mutations.loc[mask, "frs"] = numpy.nan
+    mutations.loc[mask, "is_minor"] = False
 
     assert (
-        len(mutations[mutations.IS_MINOR & (mutations.FRS >= 0.9)]) == 0
+        len(mutations[mutations.is_minor & (mutations.frs >= 0.9)]) == 0
     ), "Some mutations were not corrected"
 
     print("writing the new MUTATIONS dataframe to disc")
     mutations.reset_index(inplace=True)
     mutations.set_index(
-        ["RUN_ACCESSION", "SPECIES_NAME", "GENE", "MUTATION"], inplace=True
+        ["run_accession", "species_name", "gene", "mutation"], inplace=True
     )
     mutations.to_parquet(output_name)
 

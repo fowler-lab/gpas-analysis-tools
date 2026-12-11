@@ -1,3 +1,4 @@
+from fileinput import filename
 import glob
 import json
 
@@ -6,6 +7,8 @@ import pandas
 
 from pandarallel import pandarallel
 import pyarrow.parquet as pq
+import pyarrow as pa
+
 from tqdm import tqdm
 
 tqdm.pandas()
@@ -142,16 +145,20 @@ def build_genetics_table(
     tables_df = pandas.concat(tables)
 
     if filename == "effects":
+        tables_df = tables_df.rename(columns={'uniqueid': 'run_accession'})
         for col in [
+            "run_accession",
             "reference_species",
             "gene",
             "drug",
             "prediction",
             "catalogue_name",
+            "catalogue_version",
             "prediction_values",
+            "mutation",
         ]:
+            print(col)
             tables_df[col] = tables_df[col].astype("category")
-        tables_df = tables_df.rename(columns={'uniqueid': 'run_accession'})
         tables_df.set_index(
             [   "run_accession",
                 "reference_species",
@@ -166,15 +173,17 @@ def build_genetics_table(
         )
 
     elif filename == "predictions":
+        tables_df = tables_df.rename(columns={'uniqueid': 'run_accession'})
         for col in [
+            "run_accession",
             "reference_species",
             "drug",
             "prediction",
             "catalogue_name",
+            "catalogue_version",
             "catalogue_values",
         ]:
             tables_df[col] = tables_df[col].astype("category")
-        tables_df = tables_df.rename(columns={'uniqueid': 'run_accession'})
         # tables_df = tables_df.rename(columns=str.upper)
         tables_df.set_index(
             [
@@ -189,9 +198,12 @@ def build_genetics_table(
         )
 
     elif filename == "variants":
+
         tables = []
         counter = 0
+
         for df_i in tqdm(numpy.array_split(tables_df, chunks)):
+
             df_i[
                 [
                     "var",
@@ -202,38 +214,82 @@ def build_genetics_table(
                     "coverage",
                 ]
             ] = df_i.parallel_apply(parse_variants, axis=1)
-            df_i.drop(columns=["variant"], inplace=True)
+            df_i.drop(columns=["variant","vcf_evidence"], inplace=True)
             df_i.rename(columns={"uniqueid": "run_accession", "var": "variant"}, inplace=True)
-            for col in [
-                "gene",
-                "reference_species",
-            ]:
-                df_i[col] = df_i[col].astype("category")
 
-            # df_i.columns = df_i.columns.str.upper()
+            # for col in [
+            #     "gene",
+            #     "reference_species",
+            # ]:
+            #     df_i[col] = df_i[col].astype("category")
 
-            df_i.set_index(
-                ["run_accession", "reference_species", "gene", "variant"], inplace=True
-            )
-            df_i.to_csv(
-                str(tables_path / (filename.upper() + "_" + str(counter))) + ".csv"
-            )
-            # df_i.drop(columns=["vcf_evidence"], inplace=True)
-            df_i.to_parquet(
-                str(tables_path / (filename.upper() + "_" + str(counter))) + ".parquet"
-            )
+            # df_i.set_index(
+            #     ["run_accession", "reference_species", "gene", "variant"], inplace=True
+            # )
+
+            # df_i.to_parquet(
+            #     str(tables_path / (filename.upper() + "_" + str(counter))) + ".parquet"
+            # )
 
             tables.append(df_i)
             counter += 1
-        tables_df = pandas.concat(tables)
 
-        files = glob.glob(str(tables_path) + "/VARIANTS_*.parquet")
-        schema = pq.ParquetFile(files[0]).schema_arrow
-        with pq.ParquetWriter(
-            str(tables_path) + "/VARIANTS.parquet", schema=schema
-        ) as writer:
-            for file in tqdm(files):
-                writer.write_table(pq.read_table(file, schema=schema))
+        tables_df = pandas.concat(tables)
+        for col in [
+            "run_accession",
+            "variant",
+            "reference_species",
+            "gene",
+            "indel_nucleotides",
+            "minor_variant",
+        ]:
+            tables_df[col] = tables_df[col].astype("category")
+        for col in [
+            "gene_position",
+            "minor_reads",
+        ]:
+            tables_df[col] = tables_df[col].astype("Int16")
+        for col in [
+            "nucleotide_index",
+            "indel_length",
+            "vcf_idx",
+        ]:
+            tables_df[col] = tables_df[col].astype("Int32")
+        for col in [
+            "coverage",
+        ]:
+            tables_df[col] = tables_df[col].astype("UInt16")
+        for col in [
+            "codon_idx",
+        ]:
+            tables_df[col] = tables_df[col].astype("Int8")
+
+        tables_df.sort_values(
+            by=["reference_species", "gene", "variant", "run_accession"],
+            inplace=True,
+        )
+
+        tables_df.set_index(
+            ["reference_species", "gene", "variant", "run_accession"], inplace=True
+        )       
+
+        tables_df.to_parquet(str(tables_path / "VARIANTS.parquet"), compression='zstd', compression_level=9, row_group_size=len(tables_df), write_statistics=True)
+
+        # files = glob.glob(str(tables_path) + "/VARIANTS_*.parquet")
+        # schema = pq.ParquetFile(files[0]).schema_arrow
+
+        # with pq.ParquetWriter(
+        #     str(tables_path) + "/VARIANTS.parquet", 
+        #     schema=schema,
+        #     compression='zstd',
+        #     compression_level=3,
+        #     use_dictionary=["run_accession", "reference_species", "gene"],
+        #     write_statistics=True,
+        # ) as writer:
+        #     for file in tqdm(files):
+        #         for batch in pq.ParquetFile(file).iter_batches(batch_size=250_000):
+        #             writer.write_batch(batch, row_group_size=250_000)
+        #         # writer.write_table(pq.read_table(file, schema=schema))
 
     elif filename == "mutations":
         tables = []
@@ -248,28 +304,79 @@ def build_genetics_table(
                 ]
             ] = df_i.parallel_apply(parse_mutations, axis=1)
             df_i.drop(columns=["mutation"], inplace=True)
-            df_i.rename(columns={"mut": "mutation"}, inplace=True)
-            for col in [
-                "reference_species",
-                "gene",
-                "ref",
-                "alt",
-                "indel_nucleotides",
-                "amino_acid_sequence",
-                "minor_mutation",
-            ]:
-                df_i[col] = df_i[col].astype("category")
-
-            df_i.set_index(
-                ["uniqueid", "reference_species", "gene", "mutation"], inplace=True
-            )
+            df_i.rename(columns={"mut": "mutation", "uniqueid": "run_accession"}, inplace=True)
             tables.append(df_i)
 
         tables_df = pandas.concat(tables)
+        
+        for col in [
+            "run_accession",
+            "mutation",
+            "reference_species",
+            "gene",
+            "ref",
+            "alt",
+            "indel_nucleotides",
+            "amino_acid_sequence",
+            "minor_mutation",
+        ]:
+            tables_df[col] = tables_df[col].astype("category")
 
-    if filename != "variants":
-        tables_df.to_parquet(str(tables_path / filename.upper()) + ".parquet")
+        # make consistent with VARIANTS
+        tables_df.minor_reads=tables_df.minor_reads.fillna(0)
+        tables_df.indel_length=tables_df.indel_length.fillna(0)
 
+        for col in [
+                    "nucleotide_number",
+                    "gene_position",
+                    "amino_acid_number",
+                    "minor_reads",
+                ]:
+            tables_df[col] = tables_df[col].astype("Int16")
+        for col in [
+                    "nucleotide_index",
+                    "indel_length",
+                ]:
+            tables_df[col] = tables_df[col].astype("Int32")
+        tables_df['number_nucleotide_changes'] = tables_df['number_nucleotide_changes'].astype("Int8")
+        for col in [
+                    "ref",
+                    "alt",
+                    "indel_nucleotides",
+                    "amino_acid_sequence",
+                ]:
+            tables_df[col] = tables_df[col].cat.remove_categories(['None'])
+
+        tables_df.sort_values(
+            by=["reference_species", "gene", "mutation", "run_accession"],
+            inplace=True,
+        )
+
+        tables_df.set_index(
+            ["reference_species", "gene", "mutation", "run_accession"], inplace=True
+        )
+
+        # table = pa.Table.from_pandas(tables_df, preserve_index=True)
+
+        tables_df.to_parquet(str(tables_path / "MUTATIONS.parquet"), compression='zstd', compression_level=9, row_group_size=len(tables_df), write_statistics=True)
+                             
+
+        # with pq.ParquetWriter(
+        #     str(tables_path) + "/MUTATIONS.parquet",
+        #     schema=table.schema,
+        #     compression='zstd',
+        #     compression_level=3,
+        #     use_dictionary=["run_accession", "reference_species", "gene", "mutation", "ref", "alt"],
+        #     write_statistics=True,
+        # ) as writer:
+        #     for batch in pq.ParquetFile(str(tables_path / filename.upper()) + ".parquet").iter_batches(batch_size=250_000):
+        #         writer.write_batch(batch, row_group_size=250_000)
+                
+
+
+    if filename not in ["variants", "mutations"]:
+        tables_df.to_parquet(str(tables_path / filename.upper()) + ".parquet", compression='zstd', compression_level=9, row_group_size=len(tables_df), write_statistics=True)
+      
     with pandas.option_context("future.no_silent_downcasting", True):
         species_table = species_table.fillna(
             value={"has_" + filename: False}
