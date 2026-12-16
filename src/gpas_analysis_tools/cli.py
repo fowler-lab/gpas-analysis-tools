@@ -2,6 +2,8 @@ import numpy
 import pandas
 import pathlib
 import datetime
+import json
+import re
 from tqdm import tqdm
 
 from .species import build_species_table
@@ -61,6 +63,7 @@ def correct_tables(
     )
     mutations.to_parquet(output_name)
 
+
 def build_tables(
     master_csv: str | None = None,
     source_files: str = "output/",
@@ -83,7 +86,7 @@ def build_tables(
     data_path = pathlib.Path(source_files)
     if output is None:
         print("No output path provided, exiting.")
-        return    
+        return
     tables_path = pathlib.Path(output)
 
     assert tablename in [
@@ -96,7 +99,10 @@ def build_tables(
 
     if tablename == "species":
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        backup_file = pathlib.Path(backup_folder) / f"{pathlib.Path(master_csv).stem}_{timestamp}.csv"
+        backup_file = (
+            pathlib.Path(backup_folder)
+            / f"{pathlib.Path(master_csv).stem}_{timestamp}.csv"
+        )
         master_table.to_csv(backup_file, index=False)
 
         master_table = build_species_table(
@@ -109,19 +115,32 @@ def build_tables(
 
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
-        backup_file = pathlib.Path(backup_folder) / f"{pathlib.Path(master_csv).stem}_{timestamp}.csv"
+        backup_file = (
+            pathlib.Path(backup_folder)
+            / f"{pathlib.Path(master_csv).stem}_{timestamp}.csv"
+        )
         master_table.to_csv(backup_file, index=False)
 
         species_table = pandas.read_parquet(tables_path / "SPECIES.parquet")
 
-        backup_file = pathlib.Path(backup_folder) / ('SPECIES_' + timestamp + '.parquet')
+        backup_file = pathlib.Path(backup_folder) / (
+            "SPECIES_" + timestamp + ".parquet"
+        )
         species_table.to_parquet(backup_file)
 
         species_table = build_genetics_table(
-            tablename, data_path, tables_path, master_table, species_table, max_samples, chunks, False
+            tablename,
+            data_path,
+            tables_path,
+            master_table,
+            species_table,
+            max_samples,
+            chunks,
+            False,
         )
 
         species_table.to_parquet(tables_path / "SPECIES.parquet")
+
 
 def combine_mapping_files(
     output_file: str | None = None,
@@ -144,7 +163,10 @@ def combine_mapping_files(
         combined_df = pandas.concat([combined_df, df], ignore_index=True)
 
     combined_df.to_csv(output_file, sep=",", index=False)
-    print(f"Combined mapping files written to {output_file} with {len(combined_df)} rows.")
+    print(
+        f"Combined mapping files written to {output_file} with {len(combined_df)} rows."
+    )
+
 
 def append_batch(
     master_csv: str | None = None,
@@ -159,19 +181,35 @@ def append_batch(
         return
     if pathlib.Path(backup_folder).exists() is False:
         pathlib.Path(backup_folder).mkdir(parents=True, exist_ok=True)
-    master_table = pandas.read_csv(master_csv)    
+    master_table = pandas.read_csv(master_csv)
     batch_table = pandas.read_csv(batch_csv)
 
-    expected_columns = ['sample_name', 'batch_name', 'pipeline_version', 'remote_sample_name', 'remote_batch_name', 'remote_batch_id', 'status', 'client_version']
-    assert all(col in batch_table.columns for col in expected_columns), "Batch table is missing expected columns"
-    assert batch_table.sample_name.isin(master_table.sample_name).sum() == 0, "Some samples in the batch are already in the master table"
-    
+    expected_columns = [
+        "sample_name",
+        "batch_name",
+        "pipeline_version",
+        "remote_sample_name",
+        "remote_batch_name",
+        "remote_batch_id",
+        "status",
+        "client_version",
+    ]
+    assert all(
+        col in batch_table.columns for col in expected_columns
+    ), "Batch table is missing expected columns"
+    assert (
+        batch_table.sample_name.isin(master_table.sample_name).sum() == 0
+    ), "Some samples in the batch are already in the master table"
+
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_file = pathlib.Path(backup_folder) / f"{pathlib.Path(master_csv).stem}_{timestamp}.csv"
+    backup_file = (
+        pathlib.Path(backup_folder) / f"{pathlib.Path(master_csv).stem}_{timestamp}.csv"
+    )
     master_table.to_csv(backup_file, index=False)
-    
+
     master_table = pandas.concat([master_table, batch_table], ignore_index=True)
     master_table.to_csv(master_csv, index=False)
+
 
 def add_status(
     input_csv: str | None = None,
@@ -180,7 +218,7 @@ def add_status(
 ):
     if output_csv is None:
         print("No output CSV provided, exiting.")
-        return    
+        return
 
     if pathlib.Path(output_csv).exists():
         print(f"Output CSV {output_csv} already exists, exiting.")
@@ -197,37 +235,76 @@ def add_status(
         print("No status file provided, exiting.")
         return
     status_file = pathlib.Path(status_file)
-    rows = {'sample_name': [], 'status': []}
-    with open(status_file, 'r') as f:
+    rows = {"sample_name": [], "status": []}
+    with open(status_file, "r") as f:
         for line in tqdm(f.readlines()):
-            if 'client version' in line:
-                client_version = line.strip().split(' ')[-1]
-            elif 'Pipeline version' in line:
+            if "client version" in line:
+                client_version = line.strip().split(" ")[-1]
+            elif "Pipeline version" in line:
                 continue
-            else:       
+            else:
                 sample, status = line.strip().split()
-                if status not in ['Complete', 'Failed']:
+                if status not in ["Complete", "Failed"]:
                     print(f"Unexpected status: {status} for sample {sample}")
-                rows['sample_name'].append(sample)
-                rows['status'].append(status)
-    status_df = pandas.DataFrame(rows, columns=['sample_name', 'status'])
-    status_df['client_version'] = client_version
-    status_df.set_index('sample_name', inplace=True)
+                rows["sample_name"].append(sample)
+                rows["status"].append(status)
+    status_df = pandas.DataFrame(rows, columns=["sample_name", "status"])
+    status_df["client_version"] = client_version
+    status_df.set_index("sample_name", inplace=True)
 
     assert status_df.index.is_unique, "Status dataframe index is not unique"
-    assert status_df.index.isin(master_table.index).sum() == len(status_df), "Some samples are missing!"
+    assert status_df.index.isin(master_table.index).sum() == len(
+        status_df
+    ), "Some samples are missing!"
 
     master_table = master_table.join(status_df, how="left")
     master_table.to_csv(output_csv, index=True)
 
 
+def write_download_script(
+    input_csv: str | None = None,
+    output_script: str | None = None,
+    batch_name: str | None = None,
+):
+    if input_csv is None:
+        print("No input CSV provided, exiting.")
+        return
+    ena_runs_file = pathlib.Path(input_csv)
+    ena_runs = pandas.read_csv(ena_runs_file)
+    ena_runs.set_index("RUN_ACCESSION", inplace=True)
+
+    if output_script is None:
+        print("No output script provided, exiting.")
+        return
+    output_script = pathlib.Path(output_script)
+
+    if batch_name is None:
+        print("No batch name provided, exiting.")
+        return
+    n_samples = 0
+    with open(output_script, "w") as f:
+        for urls in ena_runs[ena_runs.batch_name == batch_name]["FASTQ_URLS"]:
+            for path in re.findall(r"'([^']+)'", urls):
+                if path.endswith("2.fastq.gz") or path.endswith("1.fastq.gz"):
+                    command = f'aws s3 cp "'
+                    command += path + '" . --profile "oci/phil"'
+                    f.write(command + "\n")
+                    n_samples += 1
+    print(f"Download script written to {output_script} with {n_samples} FASTQ files.")
 
 
 def main():
     import defopt
 
     defopt.run(
-        [append_batch, combine_mapping_files, add_status, build_tables, correct_tables],
+        [
+            write_download_script,
+            append_batch,
+            combine_mapping_files,
+            add_status,
+            build_tables,
+            correct_tables,
+        ],
         no_negated_flags=True,
         strict_kwonly=False,
         short={},
