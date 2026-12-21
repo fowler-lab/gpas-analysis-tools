@@ -2,7 +2,7 @@ import numpy
 import pandas
 import pathlib
 import datetime
-import json
+import shutil
 import re
 from tqdm import tqdm
 
@@ -19,9 +19,9 @@ def split_species(row):
 
 
 def correct_tables(
-    input_dir: str = ".", output_name: str = "MUTATIONS_CORRECTED.parquet"
+    table_path: str = ".", output_name: str = "MUTATIONS_CORRECTED.parquet"
 ):
-    input = pathlib.Path(input_dir)
+    input = pathlib.Path(table_path)
 
     print("reading the VARIANTS dataframe")
     variants = pandas.read_parquet(input / "VARIANTS.parquet")
@@ -29,15 +29,22 @@ def correct_tables(
 
     print("aggregating..")
     df = (
-        variants[["run_accession", "gene", "gene_position", "coverage"]]
-        .groupby(["run_accession", "gene", "gene_position"], observed=True)
+        variants[
+            ["reference_species", "run_accession", "gene", "gene_position", "coverage"]
+        ]
+        .groupby(
+            ["reference_species", "run_accession", "gene", "gene_position"],
+            observed=True,
+        )
         .max()
     )
 
     print("reading the MUTATIONS dataframe")
     mutations = pandas.read_parquet(input / "MUTATIONS.parquet")
     mutations.reset_index(inplace=True)
-    mutations.set_index(["run_accession", "gene", "gene_position"], inplace=True)
+    mutations.set_index(
+        ["reference_species", "run_accession", "gene", "gene_position"], inplace=True
+    )
 
     print("joining..")
     mutations = mutations.join(df, how="left")
@@ -46,7 +53,9 @@ def correct_tables(
 
     print("correcting..")
     mask = (mutations.is_minor) & (mutations.frs >= 0.9)
+    mutations["mutation"] = mutations["mutation"].astype(object)
     mutations.loc[mask, "mutation"] = mutations[mask]["minor_mutation"]
+    mutations["mutation"] = mutations["mutation"].astype("category")
     mutations.loc[mask, "minor_mutation"] = None
     mutations.loc[mask, "minor_reads"] = numpy.nan
     mutations.loc[mask, "frs"] = numpy.nan
@@ -59,16 +68,23 @@ def correct_tables(
     print("writing the new MUTATIONS dataframe to disc")
     mutations.reset_index(inplace=True)
     mutations.set_index(
-        ["run_accession", "species_name", "gene", "mutation"], inplace=True
+        ["reference_species", "gene", "mutation", "run_accession"], inplace=True
     )
-    mutations.to_parquet(output_name)
+    mutations["frs"] = mutations["frs"].astype("Float32")
+    mutations.to_parquet(
+        output_name,
+        compression="zstd",
+        compression_level=9,
+        row_group_size=len(mutations),
+        write_statistics=True,
+    )
 
 
 def build_tables(
     master_csv: str | None = None,
     source_files: str = "output/",
     max_samples: int | None = None,
-    output: str | None = None,
+    table_path: str | None = None,
     tablename: str | None = None,
     chunks: int = 1,
     backup_folder: str = "backups/",
@@ -84,10 +100,10 @@ def build_tables(
         pathlib.Path(backup_folder).mkdir(parents=True, exist_ok=True)
 
     data_path = pathlib.Path(source_files)
-    if output is None:
-        print("No output path provided, exiting.")
+    if table_path is None:
+        print("No table path provided, exiting.")
         return
-    tables_path = pathlib.Path(output)
+    tables_path = pathlib.Path(table_path)
 
     assert tablename in [
         "effects",
@@ -261,6 +277,60 @@ def add_status(
     master_table.to_csv(output_csv, index=True)
 
 
+def report_status(
+    input_csv: str | None = None,
+):
+    if input_csv is None:
+        print("No input CSV provided, exiting.")
+        return
+    status_file = pathlib.Path(input_csv)
+    samples = []
+    statuses = []
+    with open(status_file, "r") as f:
+        for line in f.readlines():
+            if "version" in line:
+                continue
+            else:
+                samples.append(line.strip().split()[0])
+                statuses.append(line.strip().split()[1])
+    status_table = pandas.DataFrame({"sample_name": samples, "status": statuses})
+
+    status_counts = status_table["status"].value_counts()
+    print("Status counts:")
+    print(status_counts)
+
+
+def retain_failed(
+    input_fastqs: str | None = None,
+    input_csv: str | None = None,
+    output_fastqs: str | None = None,
+):
+    if input_csv is None:
+        print("No input CSV provided, exiting.")
+        return
+    df = pandas.read_csv(input_csv)
+    df = df[df.status != "Complete"]
+    if len(df) == 0:
+        print("No failed samples found, exiting.")
+        return
+    if input_fastqs is None:
+        print("No input FASTQ folder provided, exiting.")
+        return
+    if output_fastqs is None:
+        print("No output FASTQ folder provided, exiting.")
+        return
+    for idx, row in df.iterrows():
+        sample_name = row["sample_name"]
+        fastq1 = pathlib.Path(input_fastqs) / f"{sample_name}_1.fastq.gz"
+        fastq2 = pathlib.Path(input_fastqs) / f"{sample_name}_2.fastq.gz"
+        if fastq1.exists() and fastq2.exists():
+            shutil.copy2(fastq1, pathlib.Path(output_fastqs) / fastq1.name)
+            shutil.copy2(fastq2, pathlib.Path(output_fastqs) / fastq2.name)
+            print(f"Copied {fastq1} and {fastq2} to {output_fastqs}")
+        else:
+            print(f"FASTQ files for sample {sample_name} not found in {input_fastqs}")
+
+
 def write_download_script(
     input_csv: str | None = None,
     output_script: str | None = None,
@@ -302,8 +372,10 @@ def main():
             append_batch,
             combine_mapping_files,
             add_status,
+            report_status,
             build_tables,
             correct_tables,
+            retain_failed,
         ],
         no_negated_flags=True,
         cli_options="has_default",
