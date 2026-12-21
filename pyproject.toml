@@ -30,7 +30,7 @@ dependencies = [
     "pandas < 3.0.0",
     "pyarrow",
     "pandarallel",
-    "defopt == 6.4.0",
+    "defopt >= 6",
 ]
 
 [project.optional-dependencies]
